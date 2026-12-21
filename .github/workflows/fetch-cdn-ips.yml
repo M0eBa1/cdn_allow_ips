@@ -2,8 +2,6 @@ name: Fetch CDN Edge IPs and Release
 
 on:
   schedule:
-    # 每天 UTC 3:00（北京时间 11:00）
-    # 要北京时间 3:00 运行，改为 '0 19 * * *'
     - cron: '0 3 * * *'
   workflow_dispatch:
 
@@ -17,12 +15,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set date
+        id: date
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
       - name: Fetch edge IPs and generate cdn-ips.conf
         run: |
           mkdir -p output
-          DATE=$(date -u +%Y-%m-%d)
+          DATE="${{ steps.date.outputs.date }}"
 
-          # 回退列表在仓库根目录
           DOOKI_FALLBACK="dooki-fallback.txt"
           if [ ! -f "$DOOKI_FALLBACK" ]; then
             echo "::error::fallback file $DOOKI_FALLBACK not found in repo root"
@@ -43,7 +44,6 @@ jobs:
             fi
           }
 
-          # dooki：非 200（含 429 限流）用仓库根目录的回退列表
           if fetch_source "dooki.cloud edge-nodes" "https://dooki.cloud/edge-nodes.php" /tmp/src-dooki.txt; then
             :
           else
@@ -55,7 +55,6 @@ jobs:
           fetch_source "Cloudflare IPv4" "https://www.cloudflare.com/ips-v4" /tmp/src-cf4.txt || true
           fetch_source "Cloudflare IPv6" "https://www.cloudflare.com/ips-v6" /tmp/src-cf6.txt || true
 
-          # 生成分段配置
           {
             echo "# CDN origin IPs - generated ${DATE}"
             echo "# Format: Nginx allow/deny"
@@ -88,8 +87,8 @@ jobs:
       - name: Create Release and Upload Asset
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: cdn-ips-$(date -u +%Y-%m-%d)
-          name: "$(date -u +%Y-%m-%d) cdn origin ips"
+          tag_name: cdn-ips-${{ steps.date.outputs.date }}
+          name: ${{ steps.date.outputs.date }} cdn origin ips
           body: |
             CDN origin IP list generated at $(date -u +%Y-%m-%dT%H:%M:%SZ).
 
