@@ -22,31 +22,48 @@ jobs:
           mkdir -p output
           DATE=$(date -u +%Y-%m-%d)
 
-          # 抓取可用源，合并去重
-          {
-            curl -sS --max-time 30 "https://dooki.cloud/edge-nodes.php"
-            echo ""
-            curl -sS --max-time 30 "https://www.cloudflare.com/ips-v4"
-            echo ""
-            curl -sS --max-time 30 "https://www.cloudflare.com/ips-v6"
-          } | grep -vE '^\s*$|^\s*#' | sort -u > /tmp/all-ips.txt
+          # 逐个源抓取并保留来源标记
+          fetch_source() {
+            local name="$1" url="$2" out="$3"
+            local code
+            code=$(curl -sS -o "$out" -w "%{http_code}" --max-time 30 "$url" || echo "000")
+            if [ "$code" = "200" ]; then
+              echo "OK: $name"
+            else
+              echo "::warning::$name returned HTTP ${code}, skipped"
+              : > "$out"
+            fi
+          }
 
-          # cdn.taipei 返回 407，跳过但不失败
-          HTTP_CODE=$(curl -sS -o /tmp/taipei.txt -w "%{http_code}" --max-time 30 \
-            "https://cdn.taipei/api/public/origin-ips" || echo "000")
-          if [ "$HTTP_CODE" = "200" ]; then
-            grep -vE '^\s*$|^\s*#' /tmp/taipei.txt >> /tmp/all-ips.txt
-            sort -u /tmp/all-ips.txt -o /tmp/all-ips.txt
-          else
-            echo "::warning::cdn.taipei returned HTTP ${HTTP_CODE}, skipped"
-          fi
+          fetch_source "dooki.cloud edge-nodes" "https://dooki.cloud/edge-nodes.php" /tmp/src-dooki.txt
+          fetch_source "cdn.taipei origin-ips" "https://cdn.taipei/api/public/origin-ips" /tmp/src-taipei.txt
+          fetch_source "Cloudflare IPv4" "https://www.cloudflare.com/ips-v4" /tmp/src-cf4.txt
+          fetch_source "Cloudflare IPv6" "https://www.cloudflare.com/ips-v6" /tmp/src-cf6.txt
 
-          # 生成 Nginx allow/deny 配置
+          # 生成分段配置
           {
-            echo "# CDN edge allow list - generated ${DATE}"
-            while IFS= read -r ip; do
-              [ -n "$ip" ] && echo "allow ${ip};"
-            done < /tmp/all-ips.txt
+            echo "# CDN origin IPs - generated ${DATE}"
+            echo "# Format: Nginx allow/deny"
+            echo ""
+
+            emit_section() {
+              local title="$1" file="$2"
+              local ips
+              ips=$(grep -vE '^\s*$|^\s*#' "$file" | sed 's/[[:space:]]*$//' | sort -u)
+              if [ -n "$ips" ]; then
+                echo "# ===== ${title} ====="
+                while IFS= read -r ip; do
+                  [ -n "$ip" ] && echo "allow ${ip};"
+                done <<< "$ips"
+                echo ""
+              fi
+            }
+
+            emit_section "dooki.cloud edge nodes" /tmp/src-dooki.txt
+            emit_section "cdn.taipei origin IPs" /tmp/src-taipei.txt
+            emit_section "Cloudflare IPv4" /tmp/src-cf4.txt
+            emit_section "Cloudflare IPv6" /tmp/src-cf6.txt
+
             echo "deny all;"
           } > output/cdn-ips.conf
 
@@ -56,19 +73,19 @@ jobs:
       - name: Create Release and Upload Asset
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: cdn-ips-${{ github.run_number }}
-          name: "CDN Edge IPs ${{ github.run_number }}"
+          tag_name: cdn-ips-$(date -u +%Y-%m-%d)
+          name: "$(date -u +%Y-%m-%d) cdn origin ips"
           body: |
-            CDN edge IP allow/deny list generated at $(date -u +%Y-%m-%dT%H:%M:%SZ).
+            CDN origin IP list generated at $(date -u +%Y-%m-%dT%H:%M:%SZ).
 
             Asset:
-            - `cdn-ips.conf` — Nginx `allow` / `deny all` config
+            - `cdn-ips.conf` — Nginx `allow` / `deny all` config, sectioned by CDN source
 
             Sources:
             - dooki.cloud/edge-nodes.php
+            - cdn.taipei/api/public/origin-ips (skipped if 407)
             - cloudflare.com/ips-v4
             - cloudflare.com/ips-v6
-            - cdn.taipei (skipped if 407)
           files: output/cdn-ips.conf
           draft: false
           prerelease: false
