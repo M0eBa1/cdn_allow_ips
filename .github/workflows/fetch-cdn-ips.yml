@@ -1,0 +1,74 @@
+name: Fetch CDN Edge IPs and Release
+
+on:
+  schedule:
+    # 每天 UTC 3:00（北京时间 11:00）
+    # 要北京时间 3:00 运行，改为 '0 19 * * *'
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  fetch-and-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch edge IPs and generate cdn-ips.conf
+        run: |
+          mkdir -p output
+          DATE=$(date -u +%Y-%m-%d)
+
+          # 抓取可用源，合并去重
+          {
+            curl -sS --max-time 30 "https://dooki.cloud/edge-nodes.php"
+            echo ""
+            curl -sS --max-time 30 "https://www.cloudflare.com/ips-v4"
+            echo ""
+            curl -sS --max-time 30 "https://www.cloudflare.com/ips-v6"
+          } | grep -vE '^\s*$|^\s*#' | sort -u > /tmp/all-ips.txt
+
+          # cdn.taipei 返回 407，跳过但不失败
+          HTTP_CODE=$(curl -sS -o /tmp/taipei.txt -w "%{http_code}" --max-time 30 \
+            "https://cdn.taipei/api/public/origin-ips" || echo "000")
+          if [ "$HTTP_CODE" = "200" ]; then
+            grep -vE '^\s*$|^\s*#' /tmp/taipei.txt >> /tmp/all-ips.txt
+            sort -u /tmp/all-ips.txt -o /tmp/all-ips.txt
+          else
+            echo "::warning::cdn.taipei returned HTTP ${HTTP_CODE}, skipped"
+          fi
+
+          # 生成 Nginx allow/deny 配置
+          {
+            echo "# CDN edge allow list - generated ${DATE}"
+            while IFS= read -r ip; do
+              [ -n "$ip" ] && echo "allow ${ip};"
+            done < /tmp/all-ips.txt
+            echo "deny all;"
+          } > output/cdn-ips.conf
+
+          echo "=== Generated cdn-ips.conf ==="
+          cat output/cdn-ips.conf
+
+      - name: Create Release and Upload Asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: cdn-ips-${{ github.run_number }}
+          name: "CDN Edge IPs ${{ github.run_number }}"
+          body: |
+            CDN edge IP allow/deny list generated at $(date -u +%Y-%m-%dT%H:%M:%SZ).
+
+            Asset:
+            - `cdn-ips.conf` — Nginx `allow` / `deny all` config
+
+            Sources:
+            - dooki.cloud/edge-nodes.php
+            - cloudflare.com/ips-v4
+            - cloudflare.com/ips-v6
+            - cdn.taipei (skipped if 407)
+          files: output/cdn-ips.conf
+          draft: false
+          prerelease: false
