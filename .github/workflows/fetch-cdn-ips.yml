@@ -44,7 +44,7 @@ jobs:
             fi
           }
 
-          if fetch_source "dooki.cloud edge-nodes" "https://dooki.cloud/edge-nodes.php" /tmp/src-dooki.txt; then
+          if fetch_source "dooki.cloud edge-nodes" "https://www.dooki.cloud/edge-nodes.php" /tmp/src-dooki.txt; then
             :
           else
             echo "dooki failed, using fallback list from $DOOKI_FALLBACK"
